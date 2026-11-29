@@ -16,6 +16,9 @@
     moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
     act: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
     chev: '<path d="M6 9l6 6 6-6"/>',
+    cCandle: '<path d="M7 3v3M7 18v3M17 6v3M17 15v4"/><rect x="5" y="6" width="4" height="12" rx=".5"/><rect x="15" y="9" width="4" height="6" rx=".5"/>',
+    cHa: '<path d="M7 4v4M17 8v3"/><rect x="5" y="8" width="4" height="10" rx=".5"/><rect x="15" y="11" width="4" height="8" rx=".5"/>',
+    cRenko: '<rect x="3" y="15" width="6" height="6"/><rect x="9" y="9" width="6" height="6"/><rect x="15" y="3" width="6" height="6"/>',
     ruler: '<path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>',
     trend: '<circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/><path d="M6.5 17.5l11-11"/>', hray: '<circle cx="5" cy="12" r="2"/><path d="M7 12h14M18 9l3 3-3 3"/>',
     fib: '<path d="M3 4h18M3 9h18M3 14h18M3 20h18"/>', channel: '<path d="M3 15L17 5M7 21L21 11"/>', rect: '<rect x="4" y="6" width="16" height="12" rx="1"/>',
@@ -78,13 +81,16 @@
   // ---------- Saved state (page reload par pan settings yaad rahe) ----------
   const CSET = [
     { k: 'zoomAnchor', t: 'select', l: 'Mouse wheel zoom anchor', o: [['right', 'Right edge (TradingView style)'], ['cursor', 'Mouse cursor']], d: 'right' },
-    { k: 'rightOffset', t: 'num', l: 'Right margin (bars)', d: 10, min: 0, max: 200, step: 1 }
+    { k: 'rightOffset', t: 'num', l: 'Right margin (bars)', d: 10, min: 0, max: 200, step: 1 },
+    { k: 'renkoMode', t: 'select', l: 'Renko box size method', o: ['ATR', 'Traditional', 'Percentage'], d: 'ATR' },
+    { k: 'renkoLen', t: 'num', l: 'Renko ATR length', d: 14, min: 1, max: 500, step: 1 },
+    { k: 'renkoSize', t: 'num', l: 'Renko box (Traditional = points, Percentage = %)', d: 10, min: 0.0001, max: 1000000, step: 1 }
   ];
   const CDEF = {}; CSET.forEach(i => CDEF[i.k] = i.d);
-  let S = { theme: 'dark', sym: 'Nifty 50', tf: '5m', fav: ['1m', '5m', '15m', '60m', '1D'], custom: [], draw: {}, has: true, vis: true, P: { ...DEF }, C: { ...CDEF } };
+  let S = { theme: 'dark', sym: 'Nifty 50', tf: '5m', ct: 'candles', fav: ['1m', '5m', '15m', '60m', '1D'], custom: [], draw: {}, has: true, vis: true, P: { ...DEF }, C: { ...CDEF } };
   try { const j = JSON.parse(localStorage.getItem('kisChart1')); if (j) S = { ...S, ...j, P: { ...DEF, ...(j.P || {}) }, C: { ...CDEF, ...(j.C || {}) } }; } catch (e) {}
   if (!SYMBOLS.some(x => x[0] === S.sym)) S.sym = 'Nifty 50';
-  { const t = parseTF(S.tf); S.tf = t ? t.id : '5m'; if (!Array.isArray(S.fav)) S.fav = ['1m', '5m', '15m', '60m', '1D']; if (!Array.isArray(S.custom)) S.custom = []; if (!S.draw) S.draw = {}; }
+  { const t = parseTF(S.tf); S.tf = t ? t.id : '5m'; if (!Array.isArray(S.fav)) S.fav = ['1m', '5m', '15m', '60m', '1D']; if (!Array.isArray(S.custom)) S.custom = []; if (!S.draw) S.draw = {}; if (!['candles', 'ha', 'renko'].includes(S.ct)) S.ct = 'candles'; }
   if (!KIS.maTypes.includes(S.P.eType)) S.P.eType = KIS.maTypes.find(x => x.toUpperCase() === String(S.P.eType).toUpperCase()) || 'EMA';
   const save = () => { try { localStorage.setItem('kisChart1', JSON.stringify(S)); } catch (e) {} };
   document.documentElement.dataset.theme = S.theme;
@@ -139,7 +145,7 @@
   candle.attachPrimitive(cloudLayer); candle.attachPrimitive(zoneLayer);
 
   // ---------- Data + apply (settings badalta chart reload / zoom reset nahi thay) ----------
-  let bars = [], daily = [], zbars = [], zKey = '', ver = 0, zv = 0, curTf = { kind: 'min', n: 5, minutes: 5, iv: '5m' }, rawBars = [], infoHtml = '';
+  let bars = [], daily = [], zbars = [], zKey = '', ver = 0, zv = 0, curTf = { kind: 'min', n: 5, minutes: 5, iv: '5m' }, rawBars = [], tfBars = [], lastBox = 0, lastRenkoKey = '', infoHtml = '';
   const cache = {};
   const upd = (n, key, fn) => { if (cache[n] === key) return false; cache[n] = key; fn(); return true; };
   const fmt = v => v == null || !isFinite(v) ? 'N/A' : v.toFixed(2);
@@ -159,7 +165,8 @@
     const calcKeys = Object.keys(DEF).filter(k => k[0] !== 'z' && k !== 'dShow');
     const ch = upd('calc', ver + '|' + on + '|' + calcKeys.map(k => P[k]).join('|'), () => {
       const R = on && bars.length ? KIS.compute(bars, daily, P, curTf.minutes) : null, cl = R && R.colors;
-      candle.setData(cl ? bars.map((b, i) => ({ ...b, color: cl[i], borderColor: cl[i], wickColor: cl[i] })) : bars);
+      const shown = S.ct === 'ha' ? haBars(bars) : bars;
+      candle.setData(cl ? shown.map((b, i) => ({ ...b, color: cl[i], borderColor: cl[i], wickColor: cl[i] })) : shown);
       stepSeries.setData(R && P.sShow && R.step ? R.step.points : []);
       smartSeries.setData(R && P.eSmart && R.ema ? R.ema.sPts : []);
       emaSeries.setData(R && P.eShow && R.ema ? R.ema.ePts : []);
@@ -220,6 +227,40 @@
     return out;
   }
   function groupN(b, n) { const o = []; for (let i = 0; i < b.length; i += n) { const g = b.slice(i, i + n); o.push({ time: g[0].time, open: g[0].open, high: Math.max(...g.map(x => x.high)), low: Math.min(...g.map(x => x.low)), close: g[g.length - 1].close, volume: g.reduce((a, x) => a + (x.volume || 0), 0) }); } return o; }
+  // ----- Chart types: Candlesticks / Heikin Ashi (sirf display) / Renko (bricks) -----
+  function haBars(b) { // Heikin Ashi: indicators real price par j chale, sirf candles HA dekhay
+    const o = []; return b.map((x, i) => { const c = (x.open + x.high + x.low + x.close) / 4, ho = i ? (o[i - 1].open + o[i - 1].close) / 2 : (x.open + x.close) / 2;
+      const r = { time: x.time, open: ho, close: c, high: Math.max(x.high, ho, c), low: Math.min(x.low, ho, c), volume: x.volume }; o.push(r); return r; });
+  }
+  function renkoBars(src, C) { // 2-box reversal, close par based (TradingView default jevu)
+    if (src.length < 2) return src;
+    const last = src[src.length - 1].close; let box;
+    if (C.renkoMode === 'Traditional') box = +C.renkoSize;
+    else if (C.renkoMode === 'Percentage') box = last * (+C.renkoSize / 100);
+    else box = KIS.atrSeries(src, Math.max(1, C.renkoLen | 0)).filter(v => v != null).pop();
+    if (!(box > 0)) box = last * 0.001;
+    lastBox = box;
+    const out = []; let lo = src[0].close, lc = lo, dir = 0, lt = 0;
+    for (const b of src) {
+      let used = false;
+      for (;;) {
+        const upT = (dir === -1 ? lo : lc) + box, dnT = (dir === 1 ? lo : lc) - box; let o, c, d;
+        if (b.close >= upT) { o = dir === -1 ? lo : lc; c = o + box; d = 1; }
+        else if (b.close <= dnT) { o = dir === 1 ? lo : lc; c = o - box; d = -1; }
+        else break;
+        lo = o; lc = c; dir = d; const t = Math.max(b.time, lt + 1); lt = t;
+        out.push({ time: t, open: o, close: c, high: Math.max(o, c), low: Math.min(o, c), volume: used ? 0 : b.volume }); used = true;
+        if (out.length > 30000) return out;
+      }
+    }
+    return out.length ? out : src;
+  }
+  function buildBars(d) { if (S.ct !== 'renko') return d; lastRenkoKey = [S.C.renkoMode, S.C.renkoLen, S.C.renkoSize].join('|'); return renkoBars(d, S.C); }
+  async function rebuild() {
+    if (!tfBars.length) return;
+    bars = buildBars(tfBars); ver++; zKey = ''; sel = null; await ensureZone(); applyAll(); chart.timeScale().resetTimeScale();
+    setStatus(`${symName()} · ${tfLabel(curTf)}${S.ct === 'renko' ? ' · Renko box ' + fmtP(lastBox) : S.ct === 'ha' ? ' · Heikin Ashi' : ''} · ${bars.length} candles`);
+  }
   async function load(fit) {
     const tf = tfInfo(parseTF(S.tf) || parseTF('5m')), t0 = performance.now();
     const rng = chart.timeScale().getVisibleLogicalRange(); setStatus('Loading...');
@@ -227,10 +268,10 @@
       const raw = await fetchBars(tf.iv, tf.range);
       const d = tf.kind === 'min' ? (tf.resample ? resampleMin(raw, tf.minutes) : raw) : (tf.resample ? groupN(raw, tf.n) : raw);
       const dd = tf.kind === 'D' && tf.n === 1 ? d : await get(ySym, '1d', tf.kind === 'min' ? '2y' : '10y');
-      curTf = tf; rawBars = raw; bars = d; daily = dd; zKey = ''; ver++; sel = null;
+      curTf = tf; rawBars = raw; tfBars = d; bars = buildBars(d); daily = dd; zKey = ''; ver++; sel = null;
       await ensureZone(); applyAll();
       if (fit || !rng) chart.timeScale().resetTimeScale(); else chart.timeScale().setVisibleLogicalRange(rng);
-      setStatus(`${symName()}${ySym !== cands()[0] || cands().length > 1 && ySym !== SYMBOLS.find(x => x[0] === S.sym)[1][0] ? ' (' + ySym + ')' : ''} · ${tfLabel(tf)} · ${bars.length} candles · ${(performance.now() - t0).toFixed(0)} ms`);
+      setStatus(`${symName()}${ySym !== cands()[0] || cands().length > 1 && ySym !== SYMBOLS.find(x => x[0] === S.sym)[1][0] ? ' (' + ySym + ')' : ''} · ${tfLabel(tf)}${S.ct === 'renko' ? ' · Renko box ' + fmtP(lastBox) : S.ct === 'ha' ? ' · Heikin Ashi' : ''} · ${bars.length} candles · ${(performance.now() - t0).toFixed(0)} ms`);
     } catch (e) { setStatus('Error: ' + e.message); }
   }
 
@@ -314,6 +355,7 @@
   function applyChartOpts() {
     chart.applyOptions({ handleScale: { mouseWheel: S.C.zoomAnchor === 'cursor' } });
     chart.timeScale().applyOptions({ rightOffset: +S.C.rightOffset });
+    if (S.ct === 'renko' && [S.C.renkoMode, S.C.renkoLen, S.C.renkoSize].join('|') !== lastRenkoKey) rebuild();
   }
   // Wheel zoom: right edge fixed (TradingView style) - bar spacing badlay, right edge ni jagya same rahe
   $('chart').addEventListener('wheel', e => {
@@ -541,6 +583,20 @@
     });
   }
 
+  // ---------- Chart type selector ----------
+  const CT = [['candles', 'Candlesticks', 'cCandle'], ['ha', 'Heikin Ashi', 'cHa'], ['renko', 'Renko', 'cRenko']];
+  const ctIco = () => { $('ctBtn').innerHTML = ''; $('ctBtn').append(ico((CT.find(c => c[0] === S.ct) || CT[0])[2])); };
+  const setChartType = t => { S.ct = t; save(); ctIco(); rebuild(); };
+  function openChartType() {
+    modal('Chart type', (md, close) => {
+      const body = h('div', { class: 'md-b' });
+      CT.forEach(([id, name, ic]) => body.append(h('div', { class: 'item' + (id === S.ct ? ' on' : ''), onclick: () => { close(); setChartType(id); } }, h('span', { class: 'ctr' }, ico(ic), name))));
+      body.append(h('div', { class: 'item', onclick: () => { close(); openChartSettings(); } }, h('span', {}, 'Renko settings (box size)…'), h('span', { class: 'badge' }, '⚙')));
+      md.append(body);
+    });
+  }
+  $('ctBtn').onclick = openChartType;
+
   // ---------- Toolbar wiring ----------
   SYMBOLS.forEach(x => $('sym').append(h('option', { value: x[0] }, x[0]))); $('sym').value = S.sym;
   $('sym').onchange = () => { S.sym = $('sym').value; save(); load(true); };
@@ -548,5 +604,5 @@
   $('theme').onclick = () => { S.theme = S.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = S.theme; chart.applyOptions(themeOpts()); themeIco(); save(); };
   $('refresh').append(ico('refresh')); $('refresh').onclick = () => load(false);
   $('icoAct').append(ico('act')); $('indBtn').onclick = openIndicators;
-  renderTfs(); themeIco(); renderLegend(); setTool(''); load(true);
+  ctIco(); renderTfs(); themeIco(); renderLegend(); setTool(''); load(true);
 })();
